@@ -4,66 +4,93 @@ trigger:
       - main
 
 stages:
-  - stage: Build
-    jobs:
-      - job: build
-        pool: new-self-hosted-agent-pool
-        steps:
-          - checkout: self
 
-          - task: NodeTool@0
-            inputs:
-              versionSpec: '18.x'
+# =========================
+# STAGE 1: BUILD
+# =========================
+- stage: Build
+  displayName: Build Stage
 
-          - script: |
-              npm install
-              npm run build
-            displayName: 'Build React App'
+  jobs:
+    - job: build
+      displayName: Build React App
 
-          - publish: build
-            artifact: react_build
+      pool:
+        name: new-self-hosted-agent-pool   # ✅ FIXED
 
-  - stage: Deploy
-    dependsOn: Build
-    jobs:
-      - job: deploy
-        pool: new-self-hosted-agent-pool
-        steps:
-          - download: current
-            artifact: react_build
+      steps:
+        - checkout: self
 
-          # 1. Clean and Prepare Permissions
-          - task: SSH@0
-            displayName: 'Prepare Web Root'
-            inputs:
-              sshEndpoint: 'react-app-server-connection'
-              runOptions: 'commands'
-              commands: |
-                # Clean existing files
-                sudo rm -rf /var/www/html/*
-                # Temporarily give ownership to the SSH user to allow the upload
-                sudo chown -R $USER:$USER /var/www/html
+        - task: NodeTool@0
+          inputs:
+            versionSpec: '18.x'
 
-          # 2. Upload files directly to /var/www/html
-          - task: CopyFilesOverSSH@0
-            displayName: 'Upload Build Artifacts'
-            inputs:
-              sshEndpoint: 'react-app-server-connection'
-              sourceFolder: '$(Pipeline.Workspace)/react_build'
-              targetFolder: '/var/www/html'
-              cleanTargetFolder: false
+        - script: |
+            npm install
+            npm run build
+          displayName: 'Install dependencies and build'
 
-          # 3. Finalize Permissions and Restart
-          - task: SSH@0
-            displayName: 'Finalize and Restart Nginx'
-            inputs:
-              sshEndpoint: 'react-app-server-connection'
-              runOptions: 'commands'
-              commands: |
-                # Set ownership back to Nginx user
-                sudo chown -R www-data:www-data /var/www/html
-                # Set standard web permissions (755 for dirs, 644 for files)
-                sudo find /var/www/html -type d -exec chmod 755 {} +
-                sudo find /var/www/html -type f -exec chmod 644 {} +
-                # Restart Nginx
-                sudo systemctl restart nginx
+        # ✅ FIX: Correct path for React build
+        - publish: $(System.DefaultWorkingDirectory)/build
+          artifact: react_build
+
+
+# =========================
+# STAGE 2: DEPLOY
+# =========================
+- stage: Deploy
+  displayName: Deploy Stage
+  dependsOn: Build
+
+  jobs:
+    - job: deploy
+      displayName: Deploy to VM
+
+      pool:
+        name: SelfHostedPool   # ✅ FIXED
+
+      steps:
+        - download: current
+          artifact: react_build
+
+        # =========================
+        # STEP 1: PREPARE SERVER
+        # =========================
+        - task: SSH@0
+          displayName: 'Prepare Web Root'
+          inputs:
+            sshEndpoint: 'react-app-server-connection'
+            runOptions: 'commands'
+            commands: |
+              echo "Cleaning web root..."
+              sudo rm -rf /var/www/html/*
+              sudo chown -R $USER:$USER /var/www/html
+
+        # =========================
+        # STEP 2: COPY FILES
+        # =========================
+        - task: CopyFilesOverSSH@0
+          displayName: 'Upload Build Artifacts'
+          inputs:
+            sshEndpoint: 'react-app-server-connection'
+            sourceFolder: '$(Pipeline.Workspace)/react_build'
+            targetFolder: '/var/www/html'
+            cleanTargetFolder: false
+            overwrite: true
+
+        # =========================
+        # STEP 3: FINALIZE + RESTART
+        # =========================
+        - task: SSH@0
+          displayName: 'Finalize and Restart Nginx'
+          inputs:
+            sshEndpoint: 'react-app-server-connection'
+            runOptions: 'commands'
+            commands: |
+              echo "Fixing permissions..."
+              sudo chown -R www-data:www-data /var/www/html
+              sudo find /var/www/html -type d -exec chmod 755 {} +
+              sudo find /var/www/html -type f -exec chmod 644 {} +
+
+              echo "Restarting Nginx..."
+              sudo systemctl restart nginx
